@@ -7,3 +7,14 @@
   X-Robots-Tag: noindex
 /en/admin
   X-Robots-Tag: noindex
+# Caching (Cloudflare Pages honours this file; GitHub Pages ignores it and serves everything with max-age=600)
+/*.woff2
+  Cache-Control: public, max-age=31536000, immutable
+/*.webp
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+/*.jpeg
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+/og.jpg
+  Cache-Control: public, max-age=604800
+/data.json
+  Cache-Control: public, max-age=300, stale-while-revalidate=3600

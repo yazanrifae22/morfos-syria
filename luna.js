@@ -323,10 +323,9 @@ export function mountLuna(c){
   }
  })
  addEventListener('resize',()=>document.documentElement.classList.toggle('lu-lock',S.open&&(S.full||mobile())))
- // Phones: the orb docks to the screen edge while reading/scrolling down and slides out on scroll up, then re-docks when idle
- {let y=scrollY,idle;const dock=on=>root.classList.toggle('lu-dock',on&&mobile())
- dock(false);setTimeout(()=>dock(true),3500)
- addEventListener('scroll',()=>{const d=scrollY-y;y=scrollY;clearTimeout(idle);if(d>4)dock(true);else if(d<-4){dock(false);idle=setTimeout(()=>dock(true),2600)}},{passive:true})}
+ // Phones: the launcher eases slightly smaller while scrolling down and returns to full size when scrolling stops or reverses
+ {let y=scrollY,idle;const min=on=>root.classList.toggle('lu-min',on&&mobile())
+ addEventListener('scroll',()=>{const d=scrollY-y;y=scrollY;clearTimeout(idle);if(d>4)min(true);else if(d<-4)min(false);idle=setTimeout(()=>min(false),900)},{passive:true})}
  render();sync();status()
  panel.setAttribute('aria-modal',String(S.full||mobile()))
  if(!S.teased&&!S.open)setTimeout(()=>{if(!S.open&&!S.teased){$('.lu-teaser').hidden=false;S.teased=true;save()}},4500)

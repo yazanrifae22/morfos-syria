@@ -1,7 +1,17 @@
 import {mountLuna} from './luna.js'
 const $=s=>document.querySelector(s),main=$('main'),modal=$('dialog')
 const root=new URL('.',import.meta.url).pathname.slice(0,-1)
-const {items:P,pages}=await (await fetch(root+'/data.json')).json()
+// data.json is preloaded by index.html; the inventory overrides are fetched in parallel and applied when they land,
+// so first paint only waits for the catalogue (prices fall back to catalogue prices until then)
+const catalogue=fetch(root+'/data.json').then(r=>r.json())
+let password=''
+const api=async b=>{
+ const r=await fetch(document.querySelector('meta[name=api]')?.content||'/api',{method:'POST',headers:{'Content-Type':'application/json',Authorization:password?'Bearer '+encodeURIComponent(password):''},body:JSON.stringify(b)})
+ if(!r.ok)throw Error(r.status)
+ return r.json()
+}
+const stockReq=api({action:'inventory'}).catch(()=>({}))
+const {items:P,pages}=await catalogue
 for(const item of P)if(item.img?.startsWith('/'))item.img=root+item.img
 const en=/^\/en(\/|$)/.test(location.pathname.slice(root.length)),t=(ar,eng)=>en?eng:ar,pl=(n,one,few)=>n>=3&&n<=10?few:one,base=root+(en?'/en':'')
 const path=location.pathname.slice(base.length).replace(/\/$/,'')||'/',params=new URLSearchParams(location.search)
@@ -10,20 +20,13 @@ let cart=JSON.parse(localStorage[key]||'{}'),fav=JSON.parse(localStorage.fav||'[
 document.documentElement.dir=en?'ltr':'rtl'
 document.documentElement.lang=en?'en':'ar'
 const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
-const api=async b=>{
- const r=await fetch(document.querySelector('meta[name=api]')?.content||'/api',{method:'POST',headers:{'Content-Type':'application/json',Authorization:password?'Bearer '+encodeURIComponent(password):''},body:JSON.stringify(b)})
- if(!r.ok)throw Error(r.status)
- return r.json()
-}
-let password='',visit=localStorage.analytics==='yes'&&!admin?(sessionStorage.visit??=crypto.randomUUID()):null
+let visit=localStorage.analytics==='yes'&&!admin?(sessionStorage.visit??=crypto.randomUUID()):null
 function track(action){
  if(visit)api({action,visit,path,source:params.get('utm_source')||(document.referrer?new URL(document.referrer).hostname:'Direct'),campaign:params.get('utm_campaign')}).catch(()=>{})
 }
-const inventory=await api({action:'inventory'}).catch(()=>({}))
-P.forEach((p,i)=>{
- if(!p.options.length)p.options.push(['—','—',''])
- p.options.forEach((r,j)=>{r[2]=inventory[i+'-'+j]?.price||r[2]})
-})
+const inventory={}
+let repaintRoom=null
+for(const p of P)if(!p.options.length)p.options.push(['—','—',''])
 track('view')
 const icons={
  search:'M17 17l5 5 M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
@@ -70,10 +73,10 @@ function match(p,q){
  const text=norm([p.name,cats[p.cat],...types.filter(([x])=>p.name.toLowerCase().includes(x)).map(x=>x[1])].join(' '))
  return norm(q).split(/\s+/).every(s=>text.includes(s))
 }
-const art=(i,lazy=true)=>P[i].color?`<span class="swatch" style="--c:${P[i].color}"><b dir="ltr">${P[i].name.split(' ').at(-1)}</b></span>`:`<img ${lazy?'loading="lazy"':''} src="${P[i].img}" alt="${esc(P[i].name)}">`
+const art=(i,lazy=true)=>P[i].color?`<span class="swatch" style="--c:${P[i].color}"><b dir="ltr">${P[i].name.split(' ').at(-1)}</b></span>`:`<img ${lazy?'loading="lazy" ':''}decoding="async" src="${P[i].img}" alt="${esc(P[i].name)}">`
 const price=p=>p.options[0]?.[2]||t('عند الطلب','On request')
 const heart=i=>btn('like:'+i,icon('heart'),fav.includes(i)?'liked':'',favorites)
-const grid=ids=>ids.length?`<div class="grid">${ids.map(i=>`<article data-c="${P[i].cat}">${heart(i)}${link('/product/'+i,`<div class="art">${art(i)}</div><small>${cats[P[i].cat]}</small><strong dir="ltr">${P[i].name}</strong>`)}<section><bdi>${price(P[i])}</bdi>${btn('pick:'+i,icon('plus'),'plus',t('إضافة','Add'))}</section></article>`).join('')}</div>`:`<p class="none">${t('ما لقينا نتائج. جرّبي اسماً أقصر أو اسألي لونا.','No matches found. Try a shorter name or ask Luna.')}</p>`
+const grid=ids=>ids.length?`<div class="grid">${ids.map(i=>`<article data-c="${P[i].cat}">${heart(i)}${link('/product/'+i,`<div class="art">${art(i)}</div><small>${cats[P[i].cat]}</small><strong dir="ltr">${P[i].name}</strong>`)}<section><bdi data-price="${i}">${price(P[i])}</bdi>${btn('pick:'+i,icon('plus'),'plus',t('إضافة','Add'))}</section></article>`).join('')}</div>`:`<p class="none">${t('ما لقينا نتائج. جرّبي اسماً أقصر أو اسألي لونا.','No matches found. Try a shorter name or ask Luna.')}</p>`
 function campaign(){
  const campaigns=[
  ['hero','#fbcfd4',t('مورفوس سوريا','Morfose Syria'),t('شعرك، <em>حكايتك.</em>','Your hair, <em>your story.</em>'),t('من أول غسلة لآخر لمسة، خلّينا نلاقي العناية اللي بتشبهك.','From the first wash to the final touch, find the care that’s truly yours.'),'/shop',t('تسوّقي الآن','Shop now'),20],
@@ -82,8 +85,8 @@ function campaign(){
  ]
  const hero=$('.hero')
  hero.classList.add('campaign')
- let timer,current=0,paused=matchMedia('(prefers-reduced-motion:reduce)').matches,start
- hero.innerHTML=`<div class="story"></div><div class="controls" dir="ltr">${campaigns.map(([image,,title],i)=>`<button aria-label="${title}" data-index="${i}"><img src="${root}/${image}.png" alt=""></button>`).join('')}<button class="pause"></button></div>`
+ let first=true,timer,current=0,paused=matchMedia('(prefers-reduced-motion:reduce)').matches,start
+ hero.innerHTML=`<div class="story"></div><div class="controls" dir="ltr">${campaigns.map(([image,,title],i)=>`<button aria-label="${title}" data-index="${i}"><img src="${root}/${image}-t.webp" width="96" height="96" alt="" decoding="async"></button>`).join('')}<button class="pause"></button></div>`
  const pause=$('.pause')
  function paint(i){
  clearInterval(timer);timer=setInterval(advance,5500)
@@ -92,8 +95,12 @@ function campaign(){
  hero.style.setProperty('--bg',bg)
  hero.dataset.slide=current
  hero.classList.toggle('paused',paused)
- $('.story').innerHTML=`<img class="model" src="${root}/${image}.png" alt=""><div class="copy"><label>${icon('star')} ${tag}</label><h1>${headline}</h1><p>${body}</p><section>${link(href,cta+icon('arrow'),'primary')}${btn('chat',icon('star')+t('اسألي لونا','Ask Luna'),'outline')}</section></div>
- ${link(p.color?'/colors?a='+spot:'/product/'+spot,`<span class="art">${art(spot,false)}</span><span><small>${t('من اختياراتنا','Our pick')}</small><b dir="ltr">${p.name}</b><bdi>${price(p)}</bdi></span>`,'spot')}<i class="tick"></i>`
+ $('.story').innerHTML=`${photo(image,{cls:'model',sizes:'min(96vw,1500px)',lazy:false,high:first,phone:true})}<div class="copy"><label>${icon('star')} ${tag}</label><h1>${headline}</h1><p>${body}</p><section>${link(href,cta+icon('arrow'),'primary')}${btn('chat',icon('star')+t('اسألي لونا','Ask Luna'),'outline')}</section></div>
+ ${link(p.color?'/colors?a='+spot:'/product/'+spot,`<span class="art">${art(spot,false)}</span><span><small>${t('من اختياراتنا','Our pick')}</small><b dir="ltr">${p.name}</b><bdi data-price="${spot}">${price(p)}</bdi></span>`,'spot')}<i class="tick"></i>`
+ first=false
+ // warm the next slide once this one is in, so autoplay never shows an empty frame on a slow line
+ const img=$('.story .model'),next=()=>{if(!paused&&!navigator.connection?.saveData){const d=document.createElement('div');d.innerHTML=photo(campaigns[(current+1)%3][0],{cls:'model',sizes:'min(96vw,1500px)',lazy:false,phone:true});d.querySelector('img').decode?.().catch(()=>{})}}
+ if(img.complete)setTimeout(next,1200);else img.addEventListener('load',()=>setTimeout(next,1200),{once:true})
  hero.querySelectorAll('[data-index]').forEach((b,j)=>b.setAttribute('aria-pressed',j===current))
  pause.textContent=paused?'▶':'Ⅱ'
  pause.setAttribute('aria-label',paused?t('تشغيل','Play'):t('إيقاف مؤقت','Pause'))
@@ -108,6 +115,8 @@ function campaign(){
  hero.onpointerup=e=>{if(e.pointerType==='touch'&&Math.abs(start-e.clientX)>60){paint(current+Math.sign(start-e.clientX))}}
  function advance(){if(!paused&&!document.hidden&&!modal.open&&hero.getBoundingClientRect().bottom>0)paint(current+1)}
 }
+// Responsive WebP photo. phone:true swaps in the 1.2:1 phone crop under 760px (hero only)
+const photo=(n,{cls='',sizes='100vw',lazy=true,high=false,phone=false}={})=>`<picture>${phone?`<source media="(max-width:760px)" srcset="${root}/${n}-m.webp" width="760" height="633">`:''}<img class="${cls}" src="${root}/${n}-1200.webp" srcset="${[800,1200,1600].map(w=>`${root}/${n}-${w}.webp ${w}w`).join(',')}" sizes="${sizes}" width="1600" height="640" alt="" decoding="async"${lazy?' loading="lazy"':''}${high?' fetchpriority="high"':''}></picture>`
 const head=(eyebrow,title,href,more)=>`<section class="head"><div><small>${eyebrow}</small><h2>${title}</h2></div>${href?link(href,more+icon('arrow'),'more'):''}</section>`
 function home(){
  const sections=[[17,0],[64,1],[82,2],[96,3],[104,4],[23,'serum']]
@@ -117,12 +126,12 @@ function home(){
  main.innerHTML=`<div class="hero"></div><div class="wrap home">
  <div class="facts">${fact('a href="'+base+'/shop"','bag',goods,t('منتج عناية وتصفيف','care and styling products'))}${fact('a href="'+base+'/colors"','palette',shades,t('درجة لون من <bdi>Morfose 10</bdi>','Morfose 10 colour shades'))}${fact('button type="button" data-act="chat"','star',t('لونا','Luna'),t('بتحلّل صورة شعرك وبتنصحك','reads your hair photo and advises'))}${fact('a href="'+wa()+'"','chat',t('واتساب','WhatsApp'),t('رح نأكّد السعر والتوفر قبل التوصيل','we confirm price and stock before delivery'))}</div>
  ${head(t('الأقسام','Collections'),t('تسوّقي حسب الفئة','Shop by category'),'/shop',t('عرض الكل','View all'))}
- <div class="categories">${sections.map(([i,c])=>link('/shop?'+(c==='serum'?'q=serum':'cat='+c),`<div>${art(i,false)}</div><b>${cats[c]||t('سيروم الشعر','Hair serums')}</b><small>${count(c)} ${en?'products':pl(count(c),'منتج','منتجات')}</small>`)).join('')}</div>
+ <div class="categories">${sections.map(([i,c])=>link('/shop?'+(c==='serum'?'q=serum':'cat='+c),`<div>${art(i)}</div><b>${cats[c]||t('سيروم الشعر','Hair serums')}</b><small>${count(c)} ${en?'products':pl(count(c),'منتج','منتجات')}</small>`)).join('')}</div>
  ${head(t('مختارات','Editor’s edit'),t('اختيارات مورفوس','Morfose picks'),'/shop',shop)}${grid([20,7,26,81,23,15,3,75])}
  <div class="bento">${link('/colors',`<div><small class="latin">MORFOSE 10 · COLOUR STUDIO</small><h2>${t(shades+' درجة لون، جرّبيها قبل ما تختاري','Try '+shades+' shades before you choose')}</h2><p>${t('قارني درجتين جنب بعض وشوفي الفرق عن قرب.','Compare two shades side by side, up close.')}</p><span class="primary">${t('افتحي استوديو الألوان','Open the colour studio')}${icon('arrow')}</span></div><div class="orbs">${[117,121,153,157,187,193].map((i,n)=>`<i style="--c:${P[i].color};--n:${n}"></i>`).join('')}</div>`,'studioCard')}
  <div class="lunaCard"><span class="orb"></span><h2>${t('لونا، خبيرة شعرك','Luna, your hair expert')}</h2><p>${t('ابعتيلها صورة شعرك أو احكيلها شو بدك، وبتختارلك اللون والروتين المناسب.','Send a photo or tell her what you want, and she’ll suggest the right shade and routine.')}</p>${btn('chat',icon('star')+t('ابدئي المحادثة','Start chatting'),'primary')}</div></div>
  ${head(t('نصائح','Tips'),t('من مدوّنتنا','From the journal'),'/blog',t('كل المقالات','All articles'))}
- <div class="stories">${[['choosing-a-shade','copper',t('كيف تختاري بين درجتين؟','Choosing between two shades')],['building-a-routine','curls',t('روتين بسيط لشعرك','A simple wash-day routine')],['salon-order','hero',t('جهّزي طلب الصالون','Preparing a salon order')]].map(([slug,img,title])=>link('/blog/'+slug,'<img loading="lazy" src="'+root+'/'+img+'.png" alt=""><h2>'+title+'</h2><span>'+t('اقرئي المقال','Read article')+icon('arrow')+'</span>')).join('')}</div></div>`
+ <div class="stories">${[['choosing-a-shade','copper',t('كيف تختاري بين درجتين؟','Choosing between two shades')],['building-a-routine','curls',t('روتين بسيط لشعرك','A simple wash-day routine')],['salon-order','hero',t('جهّزي طلب الصالون','Preparing a salon order')]].map(([slug,img,title])=>link('/blog/'+slug,photo(img,{sizes:'(max-width:760px) 118px, 31vw'})+'<h2>'+title+'</h2><span>'+t('اقرئي المقال','Read article')+icon('arrow')+'</span>')).join('')}</div></div>`
  campaign()
 }
 function show(html){
@@ -134,7 +143,7 @@ function stockLabel(i,j){
 }
 function product(i){
  const p=P[i]
- return `<div class="detail"><div class="art" data-c="${p.cat}">${art(i,false)}</div><div class="info"><small>${cats[p.cat]}</small><h2 dir="ltr">${p.name}</h2>
+ return `<div class="detail" data-i="${i}"><div class="art" data-c="${p.cat}">${art(i,false)}</div><div class="info"><small>${cats[p.cat]}</small><h2 dir="ltr">${p.name}</h2>
  <div class="tags">${pdf(p.page)}<span class="s-${inventory[i+'-0']?.stock||'unknown'}">${stockLabel(i,0)}</span></div>
  ${p.cat===1?'<p class="note">'+t('الألوان تقريبية. استشيري مختصة قبل الصبغ أو التفتيح.','Colours are approximate. Consult a colourist before colouring or lightening.')+'</p>':''}
  <select id="variant" aria-label="${t('الحجم','Size')}">${p.options.length?p.options.map(([size,box,cost],j)=>`<option value="${j}">${size} · ${cost||price(p)} · ${stockLabel(i,j)}${pro&&box!=='—'?' · '+box+t(' بالكرتونة',' per case'):''}</option>`).join(''):'<option value="0">'+price(p)+'</option>'}</select>
@@ -210,7 +219,7 @@ function basket(checkout=false,added=false){
 }
 const goals=t(['ترطيب','لمعان','شعر تالف','تثبيت'],['Moisture','Shine','Damage','Styling'])
 function guide(){
- main.innerHTML=`<div class="wrap guide"><div class="intro"><img src="${root}/curls.png" alt=""><div><small class="latin">MORFOSE ROUTINE</small><h1>${routine}</h1><p>${t('اختاري هدفك وشوفي خطوات العناية المناسبة لشعرك.','Choose a goal and see the care steps that suit your hair.')}</p>${btn('chat',icon('star')+t('اسألي لونا','Ask Luna'),'primary')}</div></div><div class="goals">${goals.map((x,i)=>btn('goal:'+i,x,'chip')).join('')}</div><div id="answer"></div></div>`
+ main.innerHTML=`<div class="wrap guide"><div class="intro">${photo('curls',{sizes:'(max-width:760px) 94vw, 46vw',lazy:false})}<div><small class="latin">MORFOSE ROUTINE</small><h1>${routine}</h1><p>${t('اختاري هدفك وشوفي خطوات العناية المناسبة لشعرك.','Choose a goal and see the care steps that suit your hair.')}</p>${btn('chat',icon('star')+t('اسألي لونا','Ask Luna'),'primary')}</div></div><div class="goals">${goals.map((x,i)=>btn('goal:'+i,x,'chip')).join('')}</div><div id="answer"></div></div>`
  answer(0)
 }
 function answer(i){
@@ -336,35 +345,34 @@ function refreshControls(){
 refreshControls()
 new MutationObserver(refreshControls).observe(document.body,{subtree:true,childList:true})
 
-// Motion: pointer-driven 3D tilt (the only hover movement) + scroll reveal. One delegated listener survives innerHTML re-renders.
-const tiltSel='main article,dialog article,.categories a,.facts>*,.stories a,.bento>*,.tones .tone,.tilt'
-const tiltOK=matchMedia('(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference)')
-let tiltEl=null,tiltBox=null,tiltXY=null,tiltFrame=0
-function untilt(){
- if(!tiltEl)return
- tiltEl.classList.remove('tilting');tiltEl.style.transform='';tiltEl.style.removeProperty('--sx');tiltEl.style.removeProperty('--sy')
- tiltEl=tiltBox=null
+// Motion: the only hover movement is a calm 3D turn of the product bottle itself (cards never move).
+// One delegated listener, transform on a single <img>, rAF-throttled; desktop fine pointers only, never with reduced motion.
+const liftOK=matchMedia('(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference)')
+let liftArt=null,liftImg=null,liftBox=null,liftXY=null,liftFrame=0
+function settle(){
+ if(!liftImg)return
+ const art=liftArt,img=liftImg
+ art.classList.remove('lifting');img.style.transform=''
+ img.addEventListener('transitionend',()=>{if(!art.classList.contains('lifting'))img.style.willChange=''},{once:true})
+ liftArt=liftImg=liftBox=null
 }
 document.addEventListener('pointermove',e=>{
- if(!tiltOK.matches||e.pointerType!=='mouse')return untilt()
- if(tiltEl&&!tiltEl.isConnected)tiltEl=tiltBox=null
- const el=e.target.closest?.(tiltSel)
- if(el!==tiltEl){untilt();if(!el)return;tiltEl=el;tiltBox=el.getBoundingClientRect();el.classList.add('tilting')}
- tiltXY=[e.clientX,e.clientY]
- tiltFrame||=requestAnimationFrame(()=>{
- tiltFrame=0
- if(!tiltEl)return
- const {left,top,width,height}=tiltBox,x=Math.min(1,Math.max(0,(tiltXY[0]-left)/width)),y=Math.min(1,Math.max(0,(tiltXY[1]-top)/height))
- // big tiles tilt less so the edges never swing too far
- const max=Math.max(4,Math.min(12,12*300/Math.max(width,height))),rx=(.5-y)*2*max,ry=(x-.5)*2*max
- tiltEl.style.transform=`perspective(${Math.round(Math.max(700,width*2.4))}px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) scale3d(1.025,1.025,1.025)`
- tiltEl.style.setProperty('--gx',(x*100).toFixed(1)+'%');tiltEl.style.setProperty('--gy',(y*100).toFixed(1)+'%')
- tiltEl.style.setProperty('--sx',(-ry*1.6).toFixed(1)+'px');tiltEl.style.setProperty('--sy',(rx*1.6).toFixed(1)+'px')
+ if(e.pointerType!=='mouse'||!liftOK.matches)return
+ const card=e.target.closest?.('article,.detail>.art')
+ const art=card?.matches('article')?card.querySelector('.art'):card
+ const img=art?.querySelector(':scope>img')
+ if(img!==liftImg){settle();if(!img)return;liftArt=art;liftImg=img;liftBox=art.getBoundingClientRect();img.style.willChange='transform';art.classList.add('lifting')}
+ liftXY=[e.clientX,e.clientY]
+ liftFrame||=requestAnimationFrame(()=>{
+  liftFrame=0
+  if(!liftImg)return
+  const {left,top,width,height}=liftBox,x=Math.min(1,Math.max(0,(liftXY[0]-left)/width))-.5,y=Math.min(1,Math.max(0,(liftXY[1]-top)/height))-.5
+  liftImg.style.transform=`perspective(800px) rotateY(${(x*14).toFixed(2)}deg) rotateX(${(-y*10).toFixed(2)}deg) scale(1.04)`
  })
 },{passive:true})
-document.documentElement.addEventListener('pointerleave',untilt)
-addEventListener('scroll',untilt,{passive:true})
-addEventListener('blur',untilt)
+document.documentElement.addEventListener('pointerleave',settle)
+addEventListener('scroll',()=>{if(liftImg)liftBox=liftArt.getBoundingClientRect()},{passive:true})
+addEventListener('blur',settle)
 const revealSel='.categories>a,main .grid>article,.bento>*,.stories>a,.head,.tones .fam,.about .tilt,.about .band,.about .steps>li,.trust>div,.foot>div'
 const reveal=matchMedia('(prefers-reduced-motion:reduce)').matches?null:new IntersectionObserver(list=>{
  for(const {target,isIntersecting} of list)if(isIntersecting){target.classList.add('on');reveal.unobserve(target)}
@@ -381,6 +389,16 @@ function revealAll(){
 }
 revealAll()
 new MutationObserver(revealAll).observe(document.body,{subtree:true,childList:true})
+// Inventory overrides arrive after first paint: patch prices and stock in place (no full re-render)
+stockReq.then(inv=>{
+ if(!inv||!Object.keys(inv).length)return
+ Object.assign(inventory,inv)
+ P.forEach((p,i)=>p.options.forEach((r,j)=>{r[2]=inventory[i+'-'+j]?.price||r[2]}))
+ document.querySelectorAll('[data-price]').forEach(el=>el.textContent=price(P[+el.dataset.price]))
+ document.querySelectorAll('.detail[data-i]').forEach(d=>{const html=product(+d.dataset.i);d.outerHTML=d.closest('main')?html.replace('<h2','<h1').replace('</h2','</h1'):html})
+ repaintRoom?.()
+ if(modal.open&&modal.querySelector('.orderFlow')&&!modal.querySelector('form'))basket()
+})
 // Language switch keeps the current query (colour studio stores ?a=&b= with replaceState after the header is drawn)
 document.addEventListener('click',e=>{const a=e.target.closest('a.lang');if(a)a.href=`${root}${en?'':'/en'}${path}${location.search}`},true)
 
@@ -432,7 +450,7 @@ function colorRoom(){
  <div class="palette"><div class="studioHead"><div><small class="latin">MORFOSE 10 · COLOUR STUDIO</small><h1>${t('استوديو الألوان','Colour studio')}</h1><p>${t(`${ids.length} درجة من كتالوج Morfose 10، مرتّبة حسب العمق. اضغطي على أي لون لتشوفيه على الشعر.`,`${ids.length} Morfose 10 shades, grouped by depth. Tap any shade to see it on hair.`)}</p></div>
  <div class="modes"><button type="button" data-mode="0">${t('لون واحد','One shade')}</button><button type="button" data-mode="1">${t('قارني لونين','Compare two')}</button></div></div>
  <div id="slots"></div>
- <div class="finder"><label class="search">${icon('search')}<input id="findTone" type="search" placeholder="${t('ابحثي برقم اللون أو العائلة: 7.34، نحاسي، رمادي…','Search by code or family: 7.34, copper, ash…')}" aria-label="${t('ابحثي برقم اللون أو العائلة','Search by shade code or family')}"></label></div>
+ <div class="finder"><label class="search">${icon('search')}<input id="findTone" type="search" placeholder="${t('رقم اللون أو العائلة: 7.34، نحاسي','Code or family: 7.34, copper')}" aria-label="${t('ابحثي برقم اللون أو العائلة','Search by shade code or family')}"></label></div>
  <div class="chips levels" id="levels" aria-label="${t('درجة العمق','Depth level')}">${groups.map(([k,n,l])=>`<button type="button" class="chip" data-group="${k}"><b dir="ltr">${n}</b>${l?'<span>'+l+'</span>':''}</button>`).join('')}</div>
  <div class="legend"><span>${t('دليل الانعكاس','Reflect guide')}</span>${tones.map(([,,c],d)=>`<button type="button" data-tonef="${d}" aria-pressed="false"><i style="background:${c}"></i><b dir="ltr">.${d}</b>${T(d)}</button>`).join('')}</div>
  <p id="toneCount"></p>
@@ -470,7 +488,7 @@ function colorRoom(){
  const tags=n?[`<span>${t('العمق','Depth')} <b>${n}</b> · ${L(n)}</span>`,...[...new Set(reflects(id).filter(d=>d<9))].map(d=>`<span><i style="background:${tones[d][2]}"></i><bdi dir="ltr">.${d}</bdi> ${T(d)}</span>`)]:[`<span>${toneLine(id)}</span>`]
  room.querySelector('.shadeCard').innerHTML=`<div class="scTop"><span class="orbit" style="--c:${p.color}"></span><div><small>${dual?t('اللون ','Shade ')+'AB'[side]+' · ':''}Morfose 10</small><h2 dir="ltr">${shade(id)}</h2><div class="scTags">${tags.join('')}</div></div>${heart(id)}</div>
  <p class="expl">${explain(id)}</p>
- <div class="scMeta"><span><small>${t('السعر','Price')}</small><b>${price(p)}</b></span><span><small>${t('التوفر','Availability')}</small><b>${stockLabel(id,0)}</b></span>${pdf(p.page)}</div><input type="hidden" id="variant" value="0">
+ <div class="scMeta"><span><small>${t('السعر','Price')}</small><b data-price="${id}">${price(p)}</b></span><span><small>${t('التوفر','Availability')}</small><b>${stockLabel(id,0)}</b></span>${pdf(p.page)}</div><input type="hidden" id="variant" value="0">
  <div class="scCta">${btn('add:'+id,icon('bag')+t('أضيفي للحقيبة','Add to bag'),'primary')}${dual?'':`<button type="button" class="outline" data-compare>${t('قارنيه بلون تاني','Compare with another')}</button>`}${link(wa(t('بدي استفسر عن صبغة ','I’d like to ask about shade ')+p.name),icon('chat')+t('واتساب','WhatsApp'),'wa')}</div>`
  room.querySelector('.quick').innerHTML=`<span>${dot(id)}<b dir="ltr">${shade(id)}</b><small>${n?L(n):toneLine(id)}</small></span>${btn('add:'+id,icon('bag')+t('أضيفي','Add'),'primary')}`
  room.querySelectorAll('.modes button').forEach(b=>b.setAttribute('aria-pressed',(b.dataset.mode==='1')===dual))
@@ -501,5 +519,6 @@ function colorRoom(){
  if(c('[data-compare]')){compare(true);$('#slots').scrollIntoView({block:'center',behavior:'smooth'})}
  }
  find.oninput=paint
+ repaintRoom=refresh
  refresh()
 }
